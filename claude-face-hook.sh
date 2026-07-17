@@ -24,20 +24,60 @@ set -euo pipefail
 # 端末（libghostty-vt）を持つだけで OS レベルの制御端末を割り当てないため、
 # 祖先探索が「たまたま見つかった無関係な別セッションの TTY」に書き込んで
 # しまう恐れがある（実機確認済み、spec.md §9.8 参照）。祖先に herdr が
-# いたら安全側に倒して諦める。
+# いたら herdr client の実 TTY（外側 Ghostty）を解決する。
+
+# ps の "tty command" 行から herdr client 候補の tty を選ぶ純粋なテキスト
+# フィルタ。書き込み可否は見ない（呼び出し側が確認する）。herdr server と、
+# tty が ?? の行と、own_tty に一致する行（自分側 = server 側の pane tty）を除外。
+select_herdr_client_tty() {
+  local own_tty="${1:-}" tty rest
+  while read -r tty rest; do
+    case "$rest" in
+      *"herdr server"*) continue ;;
+      *herdr*) ;;
+      *) continue ;;
+    esac
+    [ "$tty" = "??" ] && continue
+    [ -n "$own_tty" ] && [ "$tty" = "$own_tty" ] && continue
+    echo "$tty"
+    return 0
+  done
+  return 1
+}
+
+# herdr client の実 TTY を解決する。見つからなければ exit 1。
+find_herdr_client_tty() {
+  local own_tty="${1:-}" tty
+  tty="$(ps -Ao tty=,command= 2>/dev/null | select_herdr_client_tty "$own_tty")" || return 1
+  [ -n "$tty" ] && [ -w "/dev/$tty" ] 2>/dev/null || return 1
+  echo "/dev/$tty"
+}
+
+# 祖先を辿って「herdr 配下か」と「自分側の実 tty」を把握する。
+# herdr 配下なら client の実 TTY（外側 Ghostty, 例 ttys000）を解決し、
+# 素の Ghostty なら自分側の実 tty をそのまま使う。spec.md §9.8 参照。
 find_tty() {
-  local p="$PPID" t cmd
+  local p="$PPID" t cmd own_tty="" under_herdr=0
   for _ in 1 2 3 4 5 6 7 8; do
-    [ -n "$p" ] && [ "$p" != "0" ] || return 1
+    [ -n "$p" ] && [ "$p" != "0" ] || break
     cmd="$(ps -o command= -p "$p" 2>/dev/null)"
-    case "$cmd" in *herdr*) return 1 ;; esac
+    case "$cmd" in *herdr*) under_herdr=1 ;; esac
     t="$(ps -o tty= -p "$p" 2>/dev/null | tr -d ' ')"
-    if [ -n "$t" ] && [ "$t" != "??" ] && [ -w "/dev/$t" ] 2>/dev/null; then
-      echo "/dev/$t"
-      return 0
+    if [ -z "$own_tty" ] && [ -n "$t" ] && [ "$t" != "??" ]; then
+      own_tty="$t"
     fi
     p="$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')"
   done
+
+  if [ "$under_herdr" = "1" ]; then
+    find_herdr_client_tty "$own_tty"
+    return
+  fi
+
+  if [ -n "$own_tty" ] && [ -w "/dev/$own_tty" ] 2>/dev/null; then
+    echo "/dev/$own_tty"
+    return 0
+  fi
   return 1
 }
 
