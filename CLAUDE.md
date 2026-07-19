@@ -11,6 +11,13 @@ read it before making non-trivial changes; it documents the rationale, constrain
 issues in detail. Don't duplicate its content here; this file only covers what you need to start
 working productively.
 
+## Git / PR
+
+This repository is a fork of `isoden/ascii-face`. Never target the upstream (isoden) —
+PRs and merges always go to `negipo/ascii-face`'s `main`. Since GitHub defaults fork PRs
+to the upstream repo, always pass `--repo negipo/ascii-face` (or `--base main` against
+origin) when using `gh pr create`.
+
 ## No build/test tooling
 
 This is a dependency-free static project — no `package.json`, no bundler, no linter, no test
