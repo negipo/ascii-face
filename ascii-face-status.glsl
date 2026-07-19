@@ -43,7 +43,7 @@ const vec3  ERR_COL   = vec3(0.95, 0.36, 0.42); // 失敗時の顔色（err パ�
 const vec3  THINK_COL = vec3(0.94, 0.76, 0.29); // 考える顔（調査/プランニング中）
 const vec3  WORK_COL  = vec3(0.24, 0.44, 0.88); // 集中顔（実装中）
 const vec3  DONE_COL  = vec3(0.55, 0.83, 0.28); // ドヤ顔（完了）
-const float GAIN      = 0.30;              // 明るさ。上げすぎると本文が読みにくい
+const float GAIN      = 0.15;              // 明るさ。上げすぎると本文が読みにくい
 const float GAZE      = 0.07;              // 視線追従の強さ（0 で固定）
 const float IDLE_AT   = 4.0;               // SMILE → IDLE (秒)
 const float SLEEP_AT  = 22.0;              // IDLE → SLEEP (秒)
@@ -58,6 +58,8 @@ const float NOISE     = 0.05;
 const float STATE_SOFT    = 0.03;  // 状態境界のシャープさ。小さいほど切替が急峻
 const float STATE_GATE_LO = 0.02;  // 5色いずれからも遠い→idleへフォールバック開始（距離二乗）
 const float STATE_GATE_HI = 0.08;  // 完全に idle 側へ倒れる距離二乗
+const float HOLD_AT    = 6.0;   // イベント色を保持する秒数（この後 idle へ緩む）
+const float DECAY_EASE = 3.0;   // idle へ緩みきるまでの秒数
 // 2026-07-12 実機検証: Ghostty の fragCoord.y は Shadertoy/OpenGL 規約（下原点・上向き正）
 // と逆で、上原点・下向き正。想定と逆だと顔が丸ごと上下反転する（目と口が入れ替わる）。
 // 1.0 = Ghostty の実際の挙動（上原点）。将来 Ghostty 側で規約が標準化された場合は
@@ -687,6 +689,17 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     float gate = smoothstep(STATE_GATE_LO, STATE_GATE_HI, dMin);
     wIdleS = mix(wIdleS, 1.0, gate);
     wThinkS *= (1.0 - gate); wWorkS *= (1.0 - gate); wDoneS *= (1.0 - gate); wErrS *= (1.0 - gate);
+
+    // 時間減衰: 最後のイベント（カーソル色変化）からの経過秒で非 idle 状態を
+    // idle へ緩める。herdr では複数 pane が 1 つのカーソル色を共有するため、
+    // 背景 pane の古い状態が居座らないよう「直近の活動」を表すパルスにする。
+    // 素の単一セッションでも done/err が一定時間後に idle へ戻る挙動になる。
+    float decay = smoothstep(HOLD_AT, HOLD_AT + DECAY_EASE, since);
+    wIdleS  = mix(wIdleS, 1.0, decay);
+    wThinkS *= (1.0 - decay);
+    wWorkS  *= (1.0 - decay);
+    wDoneS  *= (1.0 - decay);
+    wErrS   *= (1.0 - decay);
 
     float d = faceField(p, g, since, iTime, wIdleS, wThinkS, wWorkS, wDoneS, wErrS);
 

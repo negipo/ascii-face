@@ -439,6 +439,11 @@ Stop / SubagentStop / PreCompact`。`PostToolUseFailure` という名前のイ�
 3. **OSC 12 は「持続する」端末状態であり、瞬間イベントではない。** 次に誰かが新しい色を
    送るまで保持され続けるため、`done`/`err` の表示時間をタイマーで管理する必要はない。
    `thinking`/`working`/`done` は「次の状態遷移まで」自然に維持される。
+   ただし §9.8 のアンビエント活動パルス導入後は、`ascii-face-status.glsl` 側で
+   `since`（最後のカーソル色変化からの経過秒）が `HOLD_AT` を超えると非 idle 状態を
+   idle へ減衰させる。持続する端末状態という性質は変わらないが、表示上は一定時間で
+   idle へ緩む（herdr の複数 pane 共有カーソルで古い状態が居座らないための措置で、
+   単一セッションでも done/err が一定時間後に idle へ戻る挙動になる）。
 
 4. **`claude` 実行中と zsh `precmd` は時間的に排他。** `claude` はフォアグラウンドで
    prompt サイクルをブロックするため、セッション中は外側シェルの `precmd` が発火しない。
@@ -566,31 +571,30 @@ Web 版（`misc/ascii-face-proto.html`）への同様の連携は今回のスコ
 二重管理という既知の課題（§7.4）を今回のスコープでさらに悪化させるだけになるため、
 対応する場合は §7.4 の統一的な解決（単一定義からの生成）と合わせて検討すること。
 
-### 9.8 既知の制限: herdr 配下では機能しない
+### 9.8 herdr 配下での動作（アンビエント活動パルス）
 
-**herdr（ターミナルマルチプレクサ, https://herdr.dev/）配下で `claude` を動かしている場合、
-この hooks 連携は機能しない。** 2026-07-13 に実機検証・herdr のソースコード
-（https://github.com/ogulcancelik/herdr, Rust製）調査の結果、以下が判明した。
+herdr（ターミナルマルチプレクサ, https://herdr.dev/）配下で `claude` を動かしている
+場合も、書き先 TTY を pane のものではなく herdr client の実 TTY にすることで連携が
+機能する。2026-07-17 の実機検証・ソース（`ogulcancelik/herdr`）調査で以下が判明した。
 
-- herdr 配下では、エージェントプロセス（および `spawn()` される hook スクリプト）に
-  OS レベルの制御端末が割り当てられない。`tty` コマンドが常に `not a tty` を返す。
-- herdr は各 pane を内部で Ghostty 由来の端末エミュレーションライブラリ
-  （`libghostty-vt`）を使って**仮想的にシミュレート**している。pane 内のプログラムが
-  送る OSC 12（カーソル色）は、この内部の仮想端末状態を変えるだけで、外側の本物の
-  Ghostty には一切伝播しない。
-- herdr 自身（実際に Ghostty 内で動くクライアントプロセス）は `ToastDelivery::Terminal`
-  設定時に外側の本物の Ghostty へ OSC 9 のデスクトップ通知を送る機能を持つが
-  （`src/terminal_notify.rs`）、これはトースト通知専用で、任意のエスケープシーケンス
-  （特に OSC 12 カーソル色）を送る汎用 API ではない。
-- herdr の公開 CLI/ソケット API（`herdr pane` / `herdr agent` / `herdr notification` 等）
-  を一通り確認したが、pane 内から外側の Ghostty へ OSC 12 を直接パススルーする機能は
-  見当たらなかった。
+- 外側 Ghostty の実 TTY（`/dev/ttysNNN`, client が保持）へ OSC 12 を直接書くと、
+  外側 Ghostty のカーソル色が変わり保持される（OSC 112 で戻る）。往復とも確認済み。
+- herdr はカーソル色に干渉しない。wire プロトコルの `CursorState` に色フィールドが
+  無く、blit はカーソルの位置・形状・可視性のみを触る。毎フレームのリセットも
+  `\x1b[0m`（テキスト属性）のみで OSC 12/112 は送っていない。
+- トポロジー: 外側 Ghostty → login zsh → herdr client（実 tty を保持、コマンドは
+  素の `herdr`）。pane 側は herdr server（tty `??`, launchd 直下）→ zsh → claude。
+  server と client は別プロセス。pane 内から自分の tty へ書いても内部仮想端末
+  （libghostty-vt）を変えるだけで外側には伝播しないが、client の実 tty へ書けば届く。
 
-`claude-face-hook.sh` の `find_tty()` は、herdr 配下で「たまたま見つかった無関係な
-別セッションの TTY」に誤って書き込んでしまう事故を避けるため、祖先プロセスに
-`herdr` を含むコマンドが見つかった時点で諦めるガードを入れている。
+`claude-face-hook.sh` の `find_tty()` は、祖先に herdr を検出したら `find_herdr_client_tty`
+で client の実 tty を解決する（`herdr server` でない・実 tty を持つ・自分側 tty でない
+herdr プロセスを選ぶ）。client が見つからなければ何もしない。
 
-**結論**: herdr を使わず Ghostty 上で直接 `claude` を実行するセッションでのみこの機能は
-動作する。herdr 経由のセッションでは動作しないことを制約として受け入れる
-（ユーザー判断、2026-07-13）。将来 herdr が OSC パススルー機能を実装すれば
-再検討の余地がある。
+複数 pane が 1 つの外側カーソル色（= 1 つの顔）を共有するため、pane 単位の状態を
+持続表示すると背景 pane の古い状態が居座る。これを避けるため、顔を「ターミナル全体の
+直近の活動」を表すアンビエント活動パルスとして扱う。focus 調停はせず、last-write-wins を
+受け入れ、`ascii-face-status.glsl` 側で `since` 経過により非 idle 状態を idle へ減衰させる
+（`HOLD_AT` / `DECAY_EASE`）。focus 連動（daemon が `herdr api snapshot` を poll）は
+常駐コストに見合わないため採らない。複数 client ウィンドウ同時起動時の調停は対象外
+（単一ウィンドウ運用前提）。
