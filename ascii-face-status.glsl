@@ -96,6 +96,20 @@ float sdArc(vec2 p, vec2 c, float r, float th, float ac, float ap) {
     return min(length(p - e), length(p - f)) - th;
 }
 
+// 三角形の正確な SDF（Inigo Quilez の sdTriangle）。髪留めの輪郭三角形で使う。
+float sdTriangle(vec2 p, vec2 p0, vec2 p1, vec2 p2) {
+    vec2 e0 = p1 - p0, e1 = p2 - p1, e2 = p0 - p2;
+    vec2 v0 = p - p0, v1 = p - p1, v2 = p - p2;
+    vec2 pq0 = v0 - e0 * clamp(dot(v0, e0) / dot(e0, e0), 0.0, 1.0);
+    vec2 pq1 = v1 - e1 * clamp(dot(v1, e1) / dot(e1, e1), 0.0, 1.0);
+    vec2 pq2 = v2 - e2 * clamp(dot(v2, e2) / dot(e2, e2), 0.0, 1.0);
+    float s = sign(e0.x * e2.y - e0.y * e2.x);
+    vec2 d = min(min(vec2(dot(pq0, pq0), s * (v0.x * e0.y - v0.y * e0.x)),
+                     vec2(dot(pq1, pq1), s * (v1.x * e1.y - v1.y * e1.x))),
+                     vec2(dot(pq2, pq2), s * (v2.x * e2.y - v2.y * e2.x)));
+    return -sqrt(d.x) * sign(d.y);
+}
+
 // SDF 距離 → 輝度（コア + 外向きブルーム）。spec.md §1.2 の式を関数化したもので、
 // 顔本体（mainImage）と状態デコレーションが同じ質感になるよう共有する。
 float fieldLum(float d) {
@@ -198,6 +212,32 @@ float frownMouth(vec2 p, float w) {
 }
 float flatMouth(vec2 p) {
     return sdBox(p, vec2(0.02, 0.36), vec2(0.055, 0.02), 0.02, 0.0);
+}
+
+// ---- 髪留め（樋口円香の髪留めモチーフの固定アクセサリ）----------------------
+// 平行なアメピン2本 + 細長い三角形輪郭のパッチン留め1本を、画面向かって
+// 左目の上に「右上→左下」の斜めで置く。表情モーフ・まばたき・状態遷移の
+// 影響を受けない固定パーツなので、faceField の重み付き平均には混ぜず
+// mainImage で min 合成する。色は状態 tint をそのまま共有する。
+const float HP_ALPHA = 0.33;                // 長軸の傾き（rad）。「/」向き（右端が上）
+const vec2  HP_BAR   = vec2(-0.475, -0.68); // アメピン2本の中間アンカー（顔空間）
+const vec2  HP_TRI   = vec2(-0.73, -0.53);  // パッチン留め（三角形）の中心
+
+float hairpinField(vec2 p) {
+    vec2 u = vec2(cos(HP_ALPHA), -sin(HP_ALPHA)); // 長軸方向（右上向き）
+    vec2 v = vec2(sin(HP_ALPHA),  cos(HP_ALPHA)); // 法線方向（右下向き）
+    // アメピン: 目の上に平行 2 本。間隔はブルームが繋がらない 2〜3 セル分。
+    float d = sdBox(p, HP_BAR - v * 0.055, vec2(0.125, 0.014), 0.014, HP_ALPHA);
+    d = min(d, sdBox(p, HP_BAR + v * 0.055, vec2(0.125, 0.014), 0.014, HP_ALPHA));
+    // パッチン留め: 頂点が左下(-u)を向く細長い三角形。abs() で輪郭化する。
+    // 実物はピンの真下に付くが、目の上の縦空間には収まらないため、前髪の
+    // 流れに沿ってピンの左下（目の左横の空き領域）へ流す対角配置にしてある。
+    // 輪郭内の「穴」が 1 セル未満だと塗り潰れて読めない（リング口と同じ制約）
+    // ため、太さより穴の高さを優先したサイズにする。
+    d = min(d, abs(sdTriangle(p, HP_TRI - u * 0.15,
+                                 HP_TRI + u * 0.105 - v * 0.085,
+                                 HP_TRI + u * 0.105 + v * 0.085)) - 0.017);
+    return d;
 }
 
 // ---- 5x5 疑似 ASCII フォント（bit index = row*5 + col, row 0 が上段）--------
@@ -702,6 +742,7 @@ void mainImage(out vec4 fragColor, in vec2 fragCoord) {
     wErrS   *= (1.0 - decay);
 
     float d = faceField(p, g, since, iTime, wIdleS, wThinkS, wWorkS, wDoneS, wErrS);
+    d = min(d, hairpinField(p));  // 髪留めは全状態共通の固定アクセサリ
 
     float v = fieldLum(d);
     // 状態デコレーションを輝度側で加算（faceField に混ぜない理由はデコレーション
